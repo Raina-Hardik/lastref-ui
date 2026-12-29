@@ -1,0 +1,100 @@
+name: ci
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test-matrix:
+    name: test (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: x86_64 gnu
+            target: x86_64-unknown-linux-gnu
+            kind: gnu
+          - name: x86_64 musl (alpine)
+            target: x86_64-unknown-linux-musl
+            kind: alpine
+          - name: aarch64 gnu
+            target: aarch64-unknown-linux-gnu
+            kind: cross
+          - name: aarch64 musl
+            target: aarch64-unknown-linux-musl
+            kind: cross
+    steps:
+      - uses: actions/checkout@v7
+      - name: check for Cargo.toml
+        id: cargo
+        run: |
+          if [ -f Cargo.toml ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No Cargo.toml yet; skipping Rust checks"
+          fi
+      - name: set up Rust
+        if: steps.cargo.outputs.present == 'true' && matrix.kind == 'gnu'
+        uses: dtolnay/rust-toolchain@stable
+      - name: test (gnu)
+        if: steps.cargo.outputs.present == 'true' && matrix.kind == 'gnu'
+        run: cargo test --workspace --all-targets
+      - name: test (alpine/musl)
+        if: steps.cargo.outputs.present == 'true' && matrix.kind == 'alpine'
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src rust:1-alpine sh -euc '
+            apk add --no-cache build-base
+            cargo test --workspace --all-targets
+          '
+      - name: set up Rust (cross)
+        if: steps.cargo.outputs.present == 'true' && matrix.kind == 'cross'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: install cross
+        if: steps.cargo.outputs.present == 'true' && matrix.kind == 'cross'
+        run: cargo install cross --locked
+      - name: build (cross)
+        if: steps.cargo.outputs.present == 'true' && matrix.kind == 'cross'
+        run: cross build --workspace --target ${{ matrix.target }}
+
+  test:
+    needs: test-matrix
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: check matrix result
+        env:
+          RESULT: ${{ needs.test-matrix.result }}
+        run: test "$RESULT" = success
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: check for Cargo.toml
+        id: cargo
+        run: |
+          if [ -f Cargo.toml ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No Cargo.toml yet; skipping Rust checks"
+          fi
+      - name: set up Rust
+        if: steps.cargo.outputs.present == 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: fmt
+        if: steps.cargo.outputs.present == 'true'
+        run: cargo fmt --all -- --check
+      - name: clippy
+        if: steps.cargo.outputs.present == 'true'
+        run: cargo clippy --workspace --all-targets -- -D warnings
